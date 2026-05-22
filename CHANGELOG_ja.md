@@ -7,6 +7,11 @@
 
 ## [Unreleased]
 
+### ユーザー向け要約
+
+- **archive-first の忘却フローを hard purge 手前まで強化した**。multi-GB の SQLite backup を hard-purge request 内で読み直さず、事前検証済み backup evidence token を使えるようにした。token は backup path / size / SHA / integrity、DB identity、候補ID、復元可能な archive/full payload coverage に結びつく。
+- **実DBで hard purge canary、残り90件 purge、safe compact を検証した**。まず10件だけ物理削除し、その後 archive 済みの残り90件も fresh backup と preverified evidence の条件を満たして削除した。archive stub は全100件 `purged`、full payload は全100件 cleared。10件 canary 後には `VACUUM INTO` で compact DB を作り、旧 live DB を rollback path に退避してから置き換えた。
+
 ## [0.24.1] - 2026-05-22
 
 ### ユーザー向け要約

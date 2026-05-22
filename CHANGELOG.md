@@ -7,6 +7,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- **Archive-first memory lifecycle hardening**. Added preverified backup evidence for hard purge so live hard-purge requests can consume a short-lived, single-use token instead of re-reading a multi-GB SQLite backup or rerunning `PRAGMA integrity_check` inline. Evidence is bound to backup path/size/SHA/integrity, DB identity, sorted candidate IDs, and restore-capable archive/full-payload coverage.
+
+### Fixed
+
+- **Hard purge canary, remaining purge, and safe compact runbook evidence**. Captured live evidence for a 10-observation hard-purge canary, a follow-up purge of the remaining 90 archived observations, restore-capable archive coverage, token replay rejection, and a `VACUUM INTO` safe compact that moved the previous live DB to a rollback path before restarting the daemon.
+
 ## [0.24.1] - 2026-05-22
 
 ### Fixed

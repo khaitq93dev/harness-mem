@@ -1,6 +1,6 @@
 # Harness-mem 実装マスタープラン
 
-最終更新: 2026-05-20（§127 Search Runtime Stability）
+最終更新: 2026-05-22（§132 live cleanup + forget maintenance automation）
 実装担当: Codex / Claude（本ファイルを唯一の実装計画ソースとして運用）
 
 > **アーカイブ**: §0-31 → [`docs/archive/`](docs/archive/) | §32-35 → archive | §36-50 → [`Plans-s36-s50-2026-03-15.md`](docs/archive/Plans-s36-s50-2026-03-15.md) | §52-53 → [`Plans-s52-s53-2026-03-16.md`](docs/archive/Plans-s52-s53-2026-03-16.md)（§52 12完了/1未着手, §53 7完了） | §54-55 → [`Plans-s54-s55-2026-03-16.md`](docs/archive/Plans-s54-s55-2026-03-16.md)（§54 14完了, §55 4完了） | §51-§76 → [`Plans-s51-s76-2026-04-13.md`](docs/archive/Plans-s51-s76-2026-04-13.md) | §79-§88 → [`Plans-s79-s88-2026-04-19.md`](docs/archive/Plans-s79-s88-2026-04-19.md)（§79/§80/§81/§82-§87/§88 完了） | §91-§96 → [`Plans-s91-s96-2026-04-23.md`](docs/archive/Plans-s91-s96-2026-04-23.md)（§91/§92/§93/§94/§95/§96 完了、v0.15.0 リリース後） | §77/§98-§107/§S109 → [`Plans-s77-s109-2026-05-10.md`](docs/archive/Plans-s77-s109-2026-05-10.md)（§77 §78-A03 吸収 / §98 §99 §101 §102 §103 §105 §106 §107 §S109 完了、v0.20.0 リリース後）
@@ -994,6 +994,150 @@ WorkGraph が入ると、ユーザーは新セッションで「前回何をし�
 | S126-003 | **Cross-project Plans task id compatibility** `[tdd:required]` — `S126-002` 以外の実プロジェクト Plans で使われる `7.1` / `9.B.3` / `GIFT-M1-03` / `DEP-02` 形式も WorkGraph import 対象にする | AISDR_UI2 型の dotted numeric/alphanumeric IDs と project-prefix IDs が dry-run import で work_items になる。既存 `S\d+-...` ID / dependency parsing は regression しない。CLI contract tests PASS | S126-002 | cc:完了 |
 | S126-004 | **Local MCP/CLI autostart UI isolation** `[tdd:required]` — MCP frontend / HTTP gateway / 通常 CLI が daemon preflight で余分な Mem UI を起動しないようにする | Node MCP / Go MCP / HTTP gateway / high-level CLI preflight は明示 opt-in がない限り `HARNESS_MEM_ENABLE_UI=false` で daemon を起動する。`harness-mem setup` と通常 `harness-memd start` の UI lifecycle は維持。contract tests PASS、local LaunchAgent では `:37903` の専用 UI のみ、旧 `:37901` listener なし | S126-003 | cc:完了 |
 | S126-005 | **Same-repo worktree alias conflict repair** `[tdd:required]` — `work sync-plans` の `work_id_project_conflict` が同一 git repo / worktree alias で誤爆しないようにする | `harness-mem-s80` 型の別名 worktree と main project が同じ git common dir なら同一 project として再importできる。別 project の同一 work_id は引き続き skipped。CLI contract tests PASS。実DB sync で `projects_synced=1` / `work_items=137` を確認 | S126-001 | cc:完了 |
+
+
+## §127 Memory Lifecycle / Forgetting Safety (2026-05-20) — cc:WIP
+
+策定日: 2026-05-20
+分類: Local DB lifecycle / forgetting / compression safety
+
+判断: 最高品質の忘却機能は、いきなり hard purge ではなく **dry-run manifest + archive-first + cross-store impact accounting** から始める。理由: 現行 DB は vectors / links / relations / facts / audit が絡み、naive delete は検索品質・resume・privacy・graph integrity を壊す。外部メモリツールの設計パターン調査は参考に留め、harness-mem では public repo のコードや依存を取り込まず、local-first / legal_hold / project isolation を維持した private-repo 実装として段階導入する。
+
+### Task Plan
+
+| Task | 内容 | DoD | Depends | Status |
+|------|------|-----|---------|--------|
+| S127-001 | **Forget safety contract repair** `[tdd:required]` — `secret` / `deleted` visibility、single delete route、bulk delete の `privacy_tags_json` / `archived_at`、expired dedupe、consolidation active-row filter を修復する | 単体 delete と bulk delete が soft archive になり、通常 search / consolidation / content dedupe が archived/expired/deleted/secret を誤利用しない。targeted tests PASS | - | cc:完了 [357d2c0] |
+| S127-002 | **Admin forget plan dry-run surface** `[tdd:required]` — `/v1/admin/forget/plan` と MCP tool を追加し、候補 ID と cross-store impact counts を返す。実行・物理削除はしない | dry-run default、mutations 0、candidate / vectors / links / relations / facts / events impact が見える。MCP schema と unit/API tests PASS | S127-001 | cc:完了 [357d2c0] |
+| S127-003 | **Archive stub / lossless full archive design** `[tdd:skip:design]` — searchable stub + lossless full archive を harness-mem schema/API に落とす設計を固定する | `archive_stub` / `archive_full_ref` / restore / vacuum boundary / legal_hold を spec 化。hard purge は別 Risk Gate | S127-002 | cc:完了 [838d472] |
+| S127-004 | **Hard purge gated implementation** `[tdd:required][risk-gate]` — retention window + backup integrity + explicit manifest confirmation 後だけ物理削除する | 実DB destructive run はユーザー承認必須。temp DB tests で cascade / sqlite-vec / audit / restore contract PASS。検証: `memory-server/tests/unit/hard-purge.test.ts` で plan read-only / reject gates / manifest expiry / backup artifact integrity / per-candidate restore-capable archive requirement / cascade / sqlite-vec map / Plans status を追加。implementation commit: 348dc31 | S127-003 | cc:完了 [348dc31] |
+
+
+## §128 Live DB Forget Plan Snapshot (2026-05-20) — cc:完了 [9a88e4f]
+
+策定日: 2026-05-20
+分類: Local DB operations / backup / plan-only impact snapshot
+
+判断: 実DBのサイズ削減判断は、**plan-only snapshot + fresh backup + impact report** までに限定する。理由: S127 の hard purge は物理削除能力を持つため、実DB execute は別の明示承認が必要。今回の `harness-work all` では候補と影響範囲を可視化し、復元不能な変更は行わない。
+
+### Task Plan
+
+| Task | 内容 | DoD | Depends | Status |
+|------|------|-----|---------|--------|
+| S128-001 | **Live DB preflight + forget dry-run plan** `[tdd:skip:ops-readonly]` — `~/.harness-mem/harness-mem.db` を read-only で開き、daemon health / table counts / forget-policy dry-run candidates を取得する。hard purge execute は実行しない | `docs/ops/s128-live-db-forget-snapshot-2026-05-20.json` に DB path、サイズ、daemon endpoint 状態、observations / archived / expired / legal_hold、dry-run candidate count、score summary が保存される。DB mutation 0 を確認 | - | cc:完了 [9a88e4f] |
+| S128-002 | **Fresh live DB backup + integrity proof** `[tdd:skip:ops-local]` — live daemon の `/v1/admin/backup` または同等の WAL-safe `VACUUM INTO` で新規 backup を作り、sha256 と SQLite `PRAGMA integrity_check` を取る | backup path / size / sha256 / integrity_check=ok が snapshot JSON と `docs/ops/s128-live-db-forget-snapshot-2026-05-20.md` に残る。既存 DB の削除・VACUUM はしない | S128-001 | cc:完了 [9a88e4f] |
+| S128-003 | **Candidate impact report** `[tdd:skip:ops-readonly]` — S128-001 の候補 ID に対して vectors / sqlite-vec map / nuggets / links / relations / facts / events / tags / entities の影響数を集計し、人間向けレポートへ落とす | `docs/ops/s128-live-db-forget-snapshot-2026-05-20.md` に「候補数」「上位 project」「cross-store impact」「hard purge readiness blockers」「次の判断」がまとまる。execute 用 confirmation phrase は生成しない | S128-002 | cc:完了 [9a88e4f] |
+
+
+## §129 Archive-first Live DB Readiness (2026-05-20) — cc:TODO
+
+策定日: 2026-05-20
+分類: Local DB operations / restore-capable archive / live rollout safety
+
+判断: 次の一手は **実DB本体ではなく S128 backup copy で archive table / archive flow を検証し、その後に archive-first だけを実DBへ反映する**。理由: S128 で候補 1000 件と cross-store impact は見えたが、実DBには `mem_archive_stubs` / `mem_archive_full` がまだなく、hard purge readiness は false。容量回収は archive と purge の後段であり、archive 実行だけでは SQLite ファイルサイズは縮まらない。
+
+### Task Plan
+
+| Task | 内容 | DoD | Depends | Status |
+|------|------|-----|---------|--------|
+| S129-001 | **Backup-copy archive schema rehearsal** `[tdd:skip:ops-copy]` — S128 の backup DB をコピーし、実DB本体ではなく copy 上で `mem_archive_stubs` / `mem_archive_full` 作成 migration と rollback/reopen を検証する | backup copy のみで archive tables が作成され、`PRAGMA integrity_check=ok`、live DB の table list / size / counts が不変、検証ログが `docs/ops/` に残る | S128-002 | cc:完了 [3bade8e] — `docs/ops/s129-archive-copy-schema-rehearsal-2026-05-20.md` |
+| S129-002 | **Restore-capable archive flow implementation** `[tdd:required]` — `docs/memory-lifecycle-archive-design.md` に沿って archive payload 生成、stub/full 同一 transaction 書き込み、`archived_at` 更新、audit 記録、restore 検証 path を実装する | temp DB tests で plan mismatch reject、legal_hold skip、stub に raw content 非混入、full payload sha256 検証、restore 後の observations/vectors/links/facts/events/tags/nuggets 整合が PASS | S129-001 | cc:完了 [17d1a85] — archive/restore + hard-purge restore-capability gates |
+| S129-003 | **Live DB archive-first schema rollout** `[tdd:skip:ops-risk-gate]` — 実DBに archive tables と archive-first admin surface を反映する。行削除・hard purge・VACUUM は行わない | live daemon が新 schema/API を返し、`mem_archive_stubs` / `mem_archive_full` が存在し、row count 0 で開始、既存 search/resume/metrics health が PASS | S129-002 | cc:完了 [live:2026-05-20] — `docs/ops/s129-live-archive-rollout-2026-05-20.md` |
+| S129-004 | **Small live archive batch** `[tdd:skip:ops-risk-gate]` — S128 候補から少量（初期値 100 件）だけを archive し、復元可能性と通常 read path への影響を確認する | archived=100、stub/full=100、normal search/resume から archived rows が除外、admin archive search が stub のみ返す、1 件以上の restore dry-run または restore-to-copy 検証が PASS、audit が残る | S129-003 | cc:完了 [live:2026-05-20] — archived=100, restore-to-copy PASS |
+| S129-005 | **Hard purge readiness manifest only** `[tdd:skip:ops-readonly][risk-gate]` — archive 済み・legal_hold なし・backup OK・restore 確認 OK の候補だけを hard purge 候補として再評価する。execute は別承認まで禁止 | hard purge prepare/readiness report が execute_ready の理由を明示し、confirmation phrase を live で生成しない。execute は未実行で DB content mutation 0 | S129-004 | cc:完了 [live-readonly:2026-05-20] — `docs/ops/s129-hard-purge-readiness-2026-05-20.md` |
+| S129-005A | **Preverified backup evidence design before purge/compact** `[tdd:skip:design]` — S129-006 の前段として、14GB backup を hard-purge / compact request path で再検証しないための事前検証済み backup evidence/token 設計を固定する | evidence が証明する値（path/size/sha256/integrity_check/created_at/expires_at/db identity/candidate coverage）、失効・再利用防止、path mismatch / sha mismatch / stale backup reject、request path で巨大 backup を丸読みしない境界が spec/Plans に明記される | S129-005 | cc:完了 [superseded-by-S130] |
+| S129-006 | **Safe compact / VACUUM boundary plan** `[tdd:skip:ops-readonly]` — purge 後にのみ `VACUUM INTO` / safe compact の容量回収見積もりと停止時間・backup 手順を設計する | compact 前後の必要空き容量、daemon stop/start、backup hash、rollback 手順、expected reclaimed bytes を report 化。archive step と同一 transaction では実行しない | S129-005A | cc:完了 [S130-007] |
+
+Risk Gate update (2026-05-20): S129-003/S129-004 は operator 承認後に実行済み。fresh backup `/Users/tachibanashuuta/.harness-mem/harness-mem-backup-2026-05-20T08-49-44-193Z.db` (`sha256=2c566c961d2a53048718fd25afd80b669ba19b44bd5988c1b63cc9e8d2713734`, integrity_check=ok) を作成し、LaunchAgent を S129 worktree entry へ切り替えた。live DB は `mem_archive_stubs` / `mem_archive_full` 作成後、manifest `0505353927d0c51d6c7bfee8a470b121fca5242b0ac7c48bc9b8cc8991a46b14` で 100 件 archive、`mem_archive_stubs=100`, `mem_archive_full=100`, `obs_archived=100`, audit `admin.archive.create=1`。restore は live 本体ではなく copy 上で 1 件 execute し PASS。hard purge / VACUUM は未実行で引き続き別承認。
+
+Risk Gate update (2026-05-20): S129-005 は live DB に対して read-only readiness だけ完了。対象 100 件は archive済み、legal_hold blocker 0、stub/full payload 100、payload SHA validation failure 0、cross-store impact は observations=100 / mem_vectors=147 / mem_links_touching=205 / mem_facts=9 / mem_events=100 / mem_tags=261 / mem_vectors_vec_map=147。`readiness_only:true` を追加して confirmation phrase は返さず execute window も作らない。hard purge / VACUUM は未実行。追加発見: 14GB backup を hard-purge HTTP request 内で full integrity 再検証するのは timeout/運用阻害になるため、物理削除前に preverified backup evidence/token 化が必要。
+
+
+## §130 Memory Lifecycle Release Hardening Plan (2026-05-21) — cc:完了
+
+策定日: 2026-05-21
+分類: Memory lifecycle / backup evidence / live verification / release reflection
+
+判断: 次の実装単位は **hard purge execute そのものではなく、現在仕様の再固定、巨大 backup を request path で再検証しない backup evidence、fresh backup 前提の live 検証、release surface 反映レビュー** に分ける。理由: S129 で archive-first と readiness は成立したが、14GB backup の inline integrity check が timeout/運用阻害になることが判明した。物理削除は irreversible risk gate なので、preverified backup evidence と release 反映レビューを通してから、別承認の canary hard purge に進む。
+
+### Current Feature Contract Snapshot
+
+- Implemented: `/v1/admin/forget/plan`, `/v1/admin/forget/archive`, `/v1/admin/forget/archive/search`, `/v1/admin/forget/restore`, `/v1/admin/forget/hard-purge`.
+- Implemented data model: `mem_archive_stubs`, `mem_archive_full`, `mem_observations.archived_at`, archive `archived/restored/purged` states.
+- Safety behavior: normal search/get/verify excludes archived rows by default; admin archive search returns stub only; restore uses full archive payload while not purged; hard purge requires archive/full payload, backup evidence, retention ack, archive ack, manifest hash/expiry/count, and exact confirmation.
+- Known blocker resolved for code path: live HTTP hard-purge can use out-of-band preverified evidence instead of rechecking 14GB backup integrity inline. Review fix requires each preverified token to bind sorted candidate IDs and `candidate_coverage_sha256`; hard purge rejects absent or non-matching coverage.
+- Hard boundary: hard purge execute and `VACUUM` / `VACUUM INTO` remain separate Risk Gates and require explicit operator approval.
+
+### Task Plan
+
+| Task | 内容 | DoD | Depends | Status |
+|------|------|-----|---------|--------|
+| S130-001 | **Current memory lifecycle spec refresh** `[tdd:skip:spec-only]` — S127-S129 の実装/API/DB/ops 証跡を読み直し、`docs/memory-lifecycle-archive-design.md` または後続 spec に現在仕様を反映する | endpoint matrix、archive/restore/hard-purge state machine、backup evidence、read-path exclusion、Risk Gate 境界、known blocker が spec に明記される。Plans と実装の差分が一覧化される | S129-005 | cc:完了 [8272934] |
+| S130-002 | **Preverified backup evidence implementation** `[tdd:required]` — 14GB backup を HTTP request 内で full integrity 再検証しないため、事前検証済み backup evidence/token を生成・検証する API/CLI/core path を追加する | temp DB tests で valid/expired/path mismatch/sha mismatch/integrity failure/token replay/candidate coverage mismatch を固定。hard purge execute は `backup_path` 直検証だけでなく candidate-covered preverified evidence を受けられる。request path が巨大 backup を丸読み/長時間 integrity しない | S130-001 | cc:完了 [4e13063 + review-fix] |
+| S130-003 | **Hard purge readiness API contract sync** `[tdd:required]` — `readiness_only:true`、confirmation phrase 非生成、execute window 非作成、preverified backup evidence の contract を REST/OpenAPI/MCP/docs に同期する | `docs/openapi.yaml`、MCP exclusion tests、admin integration tests が一致。readiness-only response に `confirmation_phrase` が含まれず、execute は readiness-only manifest から開始できない。MCP は TS/Go/dist 全 surface で hard-purge/backup-evidence を露出しない | S130-002 | cc:完了 [4e13063 + review-fix] |
+| S130-004 | **Fresh live backup after implementation** `[tdd:skip:ops-risk-gate]` — 実DB本体の削除なしで、実装後の live DB backup を新規作成し、sha256 と integrity を request path 外で検証する | 新 backup path/size/sha256/integrity_check=ok/preverified evidence id が `docs/ops/s130-*.json` と `.md` に残る。live DB の archived/stub/full/purged counters がバックアップ前後で安全に比較される | S130-003 | cc:完了 [live:2026-05-21] — `docs/ops/s130-live-hard-purge-compact-2026-05-21.md` |
+| S130-005 | **Live readiness verification with preverified evidence** `[tdd:skip:ops-readonly]` — fresh backup evidence を使い、live DB で hard purge readiness を再実行する。削除・VACUUM はしない | ready candidates、legal_hold blockers、restore-capable counts、cross-store impact、confirmation phrase absence、execute window absence、daemon health が証跡化される。purged counters は 0 のまま | S130-004 | cc:完了 [live:2026-05-21] — readiness PASS, confirmation absent |
+| S130-006 | **Pre-approved hard purge canary after restorable backup** `[tdd:skip:ops-risk-gate]` — 復元可能な fresh backup と preverified evidence が揃った後に限り、少量候補で live hard purge execute を実行する。2026-05-21 に operator 事前承認済み | fresh backup OK、preverified evidence OK、manifest hash/expiry/count一致、operator confirmation 一致、legal_hold 0、archive payload coverage OK。実行後は対象 observation/vector/link/fact/event/tag の cascade count、archive_state=purged、full payload cleared、normal search/read path、audit が PASS。条件未達なら実行しない | S130-005 | cc:完了 [live:2026-05-21] — purged=10 |
+| S130-007 | **Pre-approved safe compact / VACUUM execute after purge** `[tdd:skip:ops-risk-gate]` — S130-006 後、復元可能な backup/rollback path と空き容量が揃った場合に限り、容量回収の `VACUUM INTO` / safe compact を実行する。2026-05-21 に operator 事前承認済み | compact 前後の DB size/free pages、必要空き容量、daemon stop/start、rollback backup、expected reclaimed bytes、実行中止条件、実測 reclaimed bytes が report 化される。条件未達なら実行しない | S130-006 | cc:完了 [live:2026-05-21] — reclaimed=500027392 bytes |
+| S130-008 | **Release reflection review** `[tdd:skip:release-review]` — 実装・docs・ops 証跡・CHANGELOG/README/OpenAPI/package surface を release 観点でレビューする | targeted tests、`git diff --check`、`npm pack --dry-run --json`、doctor/smoke、CHANGELOG `[Unreleased]`、release-process checklist、review findings がまとまる。publish/tag は別承認 | S130-007 | cc:完了 [release-review:2026-05-21] — `docs/ops/s130-release-reflection-review-2026-05-21.md` |
+
+### Execution Notes
+
+- S130-001-S130-003 は通常実装として進めてよい。
+- S130-004-S130-005 は live DB を読む/backup するが、削除はしない。実行前に backup destination と空き容量を確認する。
+- S130-006 hard purge execute と S130-007 compact/VACUUM execute は、2026-05-21 に operator 事前承認済み。ただし、復元可能な fresh backup、preverified evidence、restore/rollback path、空き容量、manifest 一致、legal_hold 0 の条件が満たせない場合は実行しない。
+- S130-008 は release 反映レビューまでで止め、npm publish / tag / GitHub Release は別の release approval に分離する。
+
+
+## §131 Runtime Drift Cleanup + Remaining Archive Purge (2026-05-21) — cc:完了
+
+策定日: 2026-05-21
+分類: Memory lifecycle / local runtime wiring / live purge / release decision
+
+判断: S130 canary で 10 件の hard purge と compact が成立したため、次は **Codex doctor drift の修復、LaunchAgent の runtime source 統一、残り 90 件の archive済み row の fresh-backup 前提 purge、release 判断材料の更新** を同じ運用パスで閉じる。理由: 物理削除は成功済みでも、runtime が複数 checkout を指すと後続検証が再現できない。残り 90 件も、S130 と同じ backup evidence / candidate coverage / manifest gate を満たす場合だけ purge する。
+
+### Task Plan
+
+| Task | 内容 | DoD | Depends | Status |
+|------|------|-----|---------|--------|
+| S131-001 | **Codex doctor drift cleanup** `[tdd:skip:local-config]` — Codex wiring / hooks / skill drift を `doctor --fix` で修復し、read-only doctor を再確認する | `codex_wiring` と `codex_skill_drift` が PASS。残る warning があれば release blocker か local runtime note かを分類する | S130-008 | cc:完了 [local:2026-05-21] — fail=0, Codex drift fixed |
+| S131-002 | **LaunchAgent source alignment** `[tdd:skip:local-config]` — daemon / UI / MCP gateway の LaunchAgent が同じ S130 runtime source を指すように整理する | plist backup、`plutil -lint`、launchctl restart、daemon/UI/MCP gateway の working directory が S130 worktree で一致。正式 release 後に canonical checkout へ戻す判断点を残す | S131-001 | cc:完了 [local:2026-05-21] — daemon/UI/MCP gateway aligned |
+| S131-003 | **Remaining 90 fresh backup + evidence** `[tdd:skip:ops-risk-gate]` — 残り `archive_state='archived'` 90 件について fresh backup、sha256、integrity、preverified candidate coverage を作る | backup path/size/sha256/integrity_check=ok、candidate_count=90、candidate_coverage_sha256、token_sha256 が ops 証跡に残る。raw token は commit しない | S131-002 | cc:完了 [live:2026-05-21] — backup/evidence PASS |
+| S131-004 | **Remaining 90 hard purge execute** `[tdd:skip:ops-risk-gate]` — S131-003 の evidence で readiness/plan/execute を実行し、残り archive済み 90 件を purge する | legal_hold 0、restore-capable 90/90、manifest/count/expiry/confirmation 一致、purged stubs +90、full payload cleared +90、target observations 0、audit PASS、post-purge replay が非実行で拒否される | S131-003 | cc:完了 [live:2026-05-21] — purged remaining 90; archived=0, purged=100 |
+| S131-005 | **Post-purge compact + release decision** `[tdd:skip:release-review]` — 必要なら safe compact を行い、doctor/smoke/tests/package dry-run と release判断を更新する | compact 前後 size/free pages、rollback DB、health ready、targeted tests、doctor result、smoke、`npm pack --dry-run --json`、release go/no-go が docs/ops にまとまる。publish/tag は別承認 | S131-004 | cc:完了 [release-decision:2026-05-21] — no compact; release-candidate-ready |
+
+### Execution Notes
+
+- S131-003/S131-004 はユーザーが 2026-05-21 に明示承認済み。ただし fresh backup、preverified evidence、manifest 一致、legal_hold 0、archive coverage 90/90 が満たせない場合は実行しない。
+- LaunchAgent は S131 完了時点では S130 worktree に揃える。正式 merge / release 後に canonical checkout へ戻すかは release decision で扱う。
+- Raw preverified token と confirmation phrase は ops artifact に保存しない。
+
+## §132 Live Cleanup + Forget Maintenance Automation (2026-05-21) — cc:完了 [local]
+
+策定日: 2026-05-21
+分類: Memory lifecycle / live cleanup / scheduled and threshold maintenance
+
+判断: 14GB live DB の cleanup は、引き続き **archive-first + fresh backup + gated hard purge + compact** の順で行う。自動実行は schedule / threshold で **restore-capable archive まで**を opt-in 実行可能にし、hard purge / VACUUM は自動では走らせない。理由: archive は検索対象から安全に外せるが、物理削除と DB swap は復元・空き容量・daemon 停止を伴う Risk Gate なので、無人実行すると事故時の説明可能性が落ちる。
+
+### Task Plan
+
+| Task | 内容 | DoD | Depends | Status |
+|------|------|-----|---------|--------|
+| S132-001 | **Live forget plan timeout unblock** `[tdd:required]` — live 348k+ observations で `/v1/admin/forget/plan` が Bun default 10s idle timeout に当たり得るため、admin forget request timeout を明示延長する | plan/archive/backup-evidence/hard-purge/maintenance の長時間 admin request が server timeout で落ちない。contract test と live plan smoke PASS | S131 | cc:完了 [local] |
+| S132-002 | **Forget maintenance scheduler / threshold trigger** `[tdd:required]` — daemon opt-in の schedule / threshold trigger を追加し、mode=`dry-run` or `archive` で archive-first batch を実行できるようにする | `HARNESS_MEM_FORGET_MAINTENANCE_ENABLED=1` で scheduler 起動。schedule trigger と db/wal/active-count threshold trigger が audit つきで dry-run/archive を実行。default は disabled + dry-run。hard purge / VACUUM は実行しない | S132-001 | cc:完了 [local] |
+| S132-003 | **Manual maintenance endpoint / CLI surface** `[tdd:required]` — `POST /v1/admin/forget/maintenance` で同じ判定を手動実行できるようにし、既存 manual archive/purge 経路と併存させる | force/manual 実行、threshold-only skip、archive execute が API test で固定される。MCP には destructive hard purge を出さない既存方針を維持 | S132-002 | cc:完了 [local] |
+| S132-004 | **Live DB cleanup batch** `[tdd:skip:ops-risk-gate]` — fresh backup 後に live DB の forget candidates を archive-first で退避し、preverified evidence を使って hard purge、最後に compact 要否を判断する | fresh backup sha256/integrity OK、archive/purge counts、health、file size/free pages、rollback path、実行しなかった場合の理由が docs/ops に残る | S132-003 | cc:完了 [local] |
+| S132-005 | **Autopilot runbook / release review** `[tdd:skip:docs]` — schedule/threshold の推奨値、無人実行の境界、manual hard purge/compact 手順を docs/ops または lifecycle spec に反映する | operator が「自動 archive」と「手動 purge/compact」の違いを判断でき、release reflection が更新される | S132-004 | cc:完了 [local] |
+| S132-006 | **Derived cache cleanup follow-up** `[tdd:required]` — S132 live cleanup で 14GB の主因が low-score observations より vector/graph derived data にあると判明したため、stale vector pruning を first-class command/API 化し、graph link/relation cleanup policy を設計する | stale vector prune is covered by tests and ops evidence; graph/link cleanup has a dry-run impact plan before any live mutation | S132-004 | cc:TODO |
+
+### Automation Contract
+
+- Schedule trigger: configured interval で候補を dry-run または restore-capable archive にする。
+- Threshold trigger: DB size / WAL size / active observation count のいずれかが閾値を超えた時だけ同じ batch を走らせる。
+- Default: disabled。enabled でも mode default は `dry-run`。
+- Automatic boundary: hard purge, payload clearing, `VACUUM` / `VACUUM INTO`, DB file swap は自動実行しない。
+- Safety: legal_hold / private / secret / sensitive は候補除外。archive execute は manifest match と reason 必須。
+- S132 live evidence: 700 rows hard-purged behind backup evidence, stale vector cache pruning removed 177184 derived rows, and compact reduced the live DB from roughly 14.42GB to roughly 13.11GB. Evidence: `docs/ops/s132-live-cleanup-automation-2026-05-22.md`.
 
 
 ## アーカイブ (完了 / 休止セクション)
